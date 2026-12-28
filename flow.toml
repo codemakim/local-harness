@@ -1,0 +1,44 @@
+# 하네스의 설계도. 하네스는 이 파일대로 움직인다.
+# 쓸 모델은 여기가 아니라 ~/.config/local-harness/config.toml에 있다 (lh model로 고른다).
+
+[limits]
+tries = 2       # 작업 하나를 최대 몇 번 시도할지
+minutes = 10    # 모델에게 한 번에 주는 시간
+files = 2       # 작업 하나가 고칠 수 있는 파일 수
+examples = 5    # 작업 하나의 예시 수. 이보다 많으면 큰 작업이다
+
+[pi]
+# 일할 때. {prompt} 자리에 prompts/의 글이 들어간다. bash가 있어서 모델이 묻지 않고 명령을 실행한다
+work = ["pi", "-p", "--mode", "json", "--no-session", "--no-approve",
+  "--no-extensions", "--no-skills", "--no-mcp", "--no-context-files", "--tools", "read,bash,edit,write",
+  "--provider", "{provider}", "--model", "{model}", "--thinking", "medium", "{prompt}"]
+# 채팅할 때. 코드를 고치거나 명령을 실행하는 도구가 없다
+chat = ["pi", "--no-approve", "--no-extensions", "--no-skills", "--no-mcp", "--no-context-files",
+  "--extension", "{extension}", "--tools", "read,grep,find,ls,ask_user,save_plan,add_task,remove_task,show_plan,start_work",
+  "--provider", "{provider}", "--model", "{model}", "--thinking", "medium",
+  "--append-system-prompt", "{prompt}"]
+
+# 작업의 예시로 테스트를 먼저 만든다. 이미 있으면 넘어간다
+[stages.test]
+title = "테스트 쓰기"
+next = [{ when = "done", to = "build" }, { when = "give_up", to = "ask" }]
+
+# 새 대화에서 작업 하나를 받아 코드를 고친다
+[stages.build]
+title = "구현"
+next = [{ when = "done", to = "judge" }]
+
+# 모델이 아니라 코드가 한다. 이 작업과 끝난 작업의 테스트를 모두 돌리고, 허락한 파일만 바뀌었는지 본다
+[stages.judge]
+title = "판정"
+next = [{ when = "pass", to = "save" }, { when = "fail", to = "build" }, { when = "give_up", to = "ask" }]
+
+# 통과한 코드를 git에 저장한다
+[stages.save]
+title = "저장"
+next = [{ when = "more", to = "test" }, { when = "finished", to = "end" }]
+
+# 고친 것을 되돌리고 멈춘다. 작업을 고쳐서 다시 시작하면 이어서 한다
+[stages.ask]
+title = "나에게 묻기"
+next = []

@@ -1,0 +1,311 @@
+"""로컬 모델용 코딩 하네스. 순서는 flow.toml이 정하고, 여기에는 칸마다 하는 일만 있다."""
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from pathlib import Path
+
+import plan
+from plan import Stop, git
+
+HOME = Path(__file__).resolve().parent
+
+
+def load_flow(path=HOME / "flow.toml"):
+    flow = tomllib.loads(Path(path).read_text())
+    for name, stage in flow["stages"].items():
+        if name not in STEPS:
+            raise Stop(f"flow.toml의 '{name}' 칸이 할 일이 harness.py에 없어요.")
+        for edge in stage["next"]:
+            if edge["to"] != "end" and edge["to"] not in flow["stages"]:
+                raise Stop(f"flow.toml의 '{name}' 칸이 없는 칸 '{edge['to']}'(으)로 가요.")
+    return flow
+
+
+def command(parts, mine, prompt):
+    """flow.toml의 Pi 명령에 고른 모델과 글을 채운다."""
+    values = {"{provider}": mine["provider"], "{model}": mine["model"], "{prompt}": prompt, "{extension}": str(HOME / "chat.ts")}
+    return [values.get(part, part) for part in parts]
+
+
+def changed(root):
+    rows = git(root, "status", "--porcelain", "--no-renames", "-uall", "-z").split("\0")
+    return [row[3:] for row in rows if row]
+
+
+class Run:
+    def __init__(self, root, flow, mine):
+        self.root, self.flow, self.mine = Path(root).resolve(), flow, mine
+        plan.identity()
+        self.box = plan.box(self.root)
+        if changed(self.root):
+            raise Stop("저장하지 않은 변경이 있어요. 먼저 commit 하세요. 실패하면 되돌리기 때문에 섞이면 안 돼요.")
+        self.task = None
+        self.next_task()
+
+    def next_task(self):
+        """아직 안 끝난 첫 작업. 일하는 동안 채팅에서 더한 작업도 여기서 잡힌다."""
+        tasks = plan.read(self.root)["tasks"]
+        self.finished = [t for t in tasks if t["done"]]
+        self.task = next((t for t in tasks if not t["done"]), None)
+        self.tries, self.error, self.test = 0, "", None
+
+    def log(self, kind, **data):
+        with open(self.box / "events.jsonl", "a") as file:
+            file.write(json.dumps({"at": time.time(), "kind": kind, **data}, ensure_ascii=False) + "\n")
+
+    def start(self):
+        with open(self.box / "run.lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Stop("이 프로젝트에서 이미 일하고 있어요.")
+            return self.work()
+
+    def work(self):
+        if not self.task:
+            raise Stop("남은 작업이 없어요.")
+        self.log("start", pid=os.getpid())
+        name, status = next(iter(self.flow["stages"])), "error"
+        try:
+            while name != "end":
+                stage, began, title = self.flow["stages"][name], time.time(), self.task["title"]
+                self.log("stage", stage=name, task=title, tries=self.tries + (name == "build"))
+                print(f"[{stage['title']}] {title}", flush=True)
+                outcome, detail = STEPS[name](self)
+                self.log("result", stage=name, task=title, outcome=outcome, detail=detail, seconds=round(time.time() - began, 1))
+                if detail:
+                    print("  " + detail.strip().splitlines()[-1], flush=True)
+                if not stage["next"]:
+                    status = "needs_me"
+                    return status
+                name = next((e["to"] for e in stage["next"] if e["when"] == outcome), None)
+                if name is None:
+                    raise Stop(f"flow.toml에 '{stage['title']}' 칸의 '{outcome}' 다음 길이 없어요.")
+            status = "finished"
+            return status
+        except BaseException as error:
+            self.undo()
+            self.log("problem", detail=str(error) or "중간에 멈췄어요.")
+            raise
+        finally:
+            self.log("end", status=status)
+
+    def undo(self):
+        """마지막 저장 지점으로 되돌린다. 버린 코드는 .harness/에 남긴다."""
+        if not changed(self.root):
+            return None
+        git(self.root, "add", "-A")
+        patch = self.box / f"버린코드-{time.strftime('%m%d-%H%M%S')}.patch"
+        patch.write_bytes(subprocess.run(["git", "diff", "--cached", "--binary", "HEAD"], cwd=self.root, capture_output=True, check=True).stdout)
+        git(self.root, "reset", "--hard", "-q")
+        return patch
+
+
+# ── 칸마다 하는 일. (결과, 설명)을 돌려준다 ──────────────────
+def test(run):
+    task, path = run.task, run.root / run.task["test"]
+    if path.exists():
+        run.test = path.read_bytes()
+        return "done", "이미 있는 테스트를 써요."
+    error = ""
+    for _ in range(run.flow["limits"]["tries"]):
+        late, problems = call(run, "test", error), []
+        outside = restore(run, [f for f in changed(run.root) if f != task["test"]])
+        if outside:
+            problems.append("테스트 파일이 아닌 것을 바꿔서 되돌렸다: " + ", ".join(outside))
+        if not path.exists():
+            problems.append(f"{task['test']} 파일이 없다.")
+        else:
+            wrong = syntax(run.root, task["test"])
+            ok, _output = check(run.root, task["check"])
+            if wrong:
+                problems.append("테스트 파일의 문법이 틀렸다.\n" + wrong)
+            elif ok:
+                problems.append("구현이 없는데 테스트가 통과한다. 예시를 실제로 확인하지 않는다는 뜻이다.")
+        if not problems:
+            run.test = path.read_bytes()
+            return "done", ""
+        error = "\n".join([*problems, late])
+    run.error = error
+    return "give_up", error
+
+
+def syntax(root, name):
+    command = ["python3", "-c", "import ast,sys;ast.parse(open(sys.argv[1],encoding='utf-8').read())", name] if name.endswith(".py") else ["node", "--check", name]
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=30)
+    return result.stderr.strip()[-800:] if result.returncode else ""
+
+
+def check(root, command):
+    try:
+        result = subprocess.run(command, shell=True, cwd=root, env=ENV, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=120)
+        return result.returncode == 0, (result.stdout + result.stderr).strip()[-2500:]
+    except subprocess.TimeoutExpired:
+        return False, "2분 안에 끝나지 않았다."
+
+
+def restore(run, names):
+    """마지막 저장 지점의 내용으로 되돌린다. 없던 파일은 지운다."""
+    if names:
+        git(run.root, "add", "-A", "--", *names)
+        git(run.root, "restore", "--source=HEAD", "--staged", "--worktree", "--", *names)
+    return names
+
+
+def build(run):
+    run.tries += 1
+    return "done", call(run, "build", run.error)
+
+
+def call(run, name, error):
+    """prompts/<name>.md를 채워 새 대화로 모델을 부른다. 시간이 넘어 멈췄으면 그 말을 돌려준다."""
+    task, prompt = run.task, (HOME / f"prompts/{name}.md").read_text()
+    values = {"do": task["do"], "examples": "\n".join("- " + e for e in task["examples"]), "files": ", ".join(task["files"]), "test": task["test"], "check": task["check"],
+              "error": f"\n지난번에 이런 이유로 실패했다. 이것부터 고친다.\n{error}" if error else ""}
+    prompt = re.sub(r"\{(\w+)\}", lambda found: values.get(found[1], found[0]), prompt)
+    words = [*run.mine["before"], *command(run.flow["pi"]["work"], run.mine, prompt)]
+    head = git(run.root, "rev-parse", "HEAD").strip()
+    failed, late = "", threading.Event()
+    with open(run.box / "stderr.txt", "w+") as errors:
+        with subprocess.Popen(words, cwd=run.root, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=errors, text=True, errors="replace", start_new_session=True) as child:
+            timer = None
+            try:
+                for line in child.stdout:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not timer:   # before의 명령이 기다린 시간은 빼고, Pi가 시작한 때부터 잰다
+                        timer = threading.Timer(run.flow["limits"]["minutes"] * 60, lambda: (late.set(), kill(child)))
+                        timer.daemon = True
+                        timer.start()
+                    if event.get("type") == "tool_execution_start":
+                        args = event.get("args") or {}
+                        run.log("tool", name=event.get("toolName"), target=str(args.get("path") or args.get("command") or "")[:200])
+                    if event.get("type") == "turn_end":
+                        message = event.get("message") or {}
+                        failed = message.get("errorMessage", "알 수 없는 오류") if message.get("stopReason") == "error" else ""
+                code = child.wait()
+            finally:
+                if timer:
+                    timer.cancel()
+                kill(child)
+        errors.seek(0)
+        noise = errors.read().strip()[-300:]
+    if git(run.root, "rev-parse", "HEAD").strip() != head:
+        git(run.root, "reset", "--soft", head)   # 말을 안 듣고 commit 했으면 푼다
+    if late.is_set():
+        return f"{run.flow['limits']['minutes']}분이 지나서 멈췄어요."
+    if failed or code:
+        raise Stop(f"모델({run.mine['model']})이 일을 마치지 못했어요: {failed or noise or code}\n로컬 서버가 켜져 있는지 보고, 모델을 바꾸려면 lh model을 실행하세요.")
+    return ""
+
+
+# 빨리 고치고 바로 테스트하면 파이썬이 고치기 전의 캐시를 쓸 수 있어서 캐시를 끈다
+ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def kill(child):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+def judge(run):
+    task, problems = run.task, []
+    files, path = changed(run.root), run.root / task["test"]
+    outside = restore(run, [f for f in files if f not in task["files"] and f != task["test"]])
+    if outside:
+        problems.append("고치면 안 되는 파일을 바꿔서 되돌렸다: " + ", ".join(outside))
+    if not path.exists() or path.read_bytes() != run.test:
+        path.write_bytes(run.test)
+        problems.append("테스트 파일을 고쳐서 되돌렸다.")
+    if not set(files) & set(task["files"]):
+        problems.append("고칠 파일이 하나도 안 바뀌었다.")
+    ok, output = check(run.root, task["check"])
+    if not ok:
+        problems.append("확인 명령이 실패했다.\n" + output)
+    for old in run.finished if ok else []:   # 새 코드가 앞에서 끝낸 것을 망가뜨리지 않았는지
+        ok, output = check(run.root, old["check"])
+        if not ok:
+            problems.append(f"앞에서 끝낸 '{old['title']}'이(가) 망가졌다. ({old['check']})\n" + output)
+            break
+    if not problems:
+        return "pass", ""
+    run.error = "\n".join(problems)
+    return ("fail" if run.tries < run.flow["limits"]["tries"] else "give_up"), run.error
+
+
+def save(run):
+    task = run.task
+    git(run.root, "add", "-A", "--", *[f for f in changed(run.root) if f in [*task["files"], task["test"]]])
+    git(run.root, "commit", "-q", "-m", task["title"])
+    if changed(run.root):   # 테스트가 만든 찌꺼기는 버린다
+        git(run.root, "add", "-A")
+        git(run.root, "reset", "--hard", "-q")
+    with plan.change(run.root) as data:
+        for t in data["tasks"]:
+            t["done"] = t["done"] or t["title"] == task["title"]
+    run.next_task()
+    return ("more" if run.task else "finished"), ""
+
+
+def ask(run):
+    patch = run.undo()
+    return "stop", f"되돌렸어요. 버린 코드: {patch.name if patch else '없음'}"
+
+
+STEPS = {"test": test, "build": build, "judge": judge, "save": save, "ask": ask}
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def events(root):
+    path, out = Path(root) / ".harness/events.jsonl", []
+    for line in path.read_text().splitlines() if path.exists() else []:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass   # 지금 쓰는 중인 마지막 줄
+    return out
+
+
+def last_run(root):
+    """마지막 실행의 기록과, 아직 일하고 있는지."""
+    all_ = events(root)
+    begin = max((i for i, e in enumerate(all_) if e["kind"] == "start"), default=len(all_))
+    now = all_[begin:]
+    return now, bool(now) and now[-1]["kind"] != "end" and alive(now[0]["pid"])
+
+
+def outcome(root):
+    """끝난 뒤 채팅에 알려 줄 말."""
+    now, busy = last_run(root)
+    if busy or not now:
+        return "일하는 중이다." if busy else "아직 시작한 적이 없다."
+    done = [e["task"] for e in now if e["kind"] == "result" and e["stage"] == "save"]
+    lines = ["하네스 결과", f"이번에 끝낸 작업: {', '.join(done) or '없음'}"]
+    if now[-1]["status"] == "finished":
+        lines.append("남은 작업이 없다.")
+    else:
+        reason = next((e["detail"] for e in reversed(now) if e["kind"] == "problem" or e.get("outcome") == "give_up"), "알 수 없음")
+        stuck = next((e["task"] for e in reversed(now) if e["kind"] == "stage"), "")
+        lines.append(f"막힌 작업: {stuck}\n이유: {reason[-1500:]}")
+    return "\n".join([*lines, "", plan.show_plan(root)])

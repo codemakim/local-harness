@@ -1,0 +1,56 @@
+"""lh 명령을 등록하고, 점검하고, 지운다. 다른 프로그램은 설치하지도 지우지도 않는다."""
+import shutil
+from pathlib import Path
+
+import harness
+import plan
+import settings
+from plan import Stop
+
+LINK = Path.home() / ".local/bin/lh"
+TARGET = harness.HOME / "lh"
+
+
+def setup():
+    lines = []
+    if not (LINK.is_symlink() and LINK.resolve() == TARGET):
+        ours = LINK.is_symlink() and (not LINK.exists() or (LINK.resolve().parent / "harness.py").exists())   # 끊긴 링크나 다른 곳에 받은 하네스
+        if LINK.exists() and not ours:
+            raise Stop(f"{LINK}에 다른 파일이 있어요. 먼저 확인하세요.")
+        LINK.parent.mkdir(parents=True, exist_ok=True)
+        LINK.unlink(missing_ok=True)
+        LINK.symlink_to(TARGET)
+        lines.append("lh 명령을 등록했어요.")
+    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치고, 없으면 시작하세요: lh chat 가계부"]
+
+
+def doctor():
+    def works(check):
+        try:
+            return check()
+        except Stop:
+            return False
+    found, mine = works(settings.models), works(settings.read)
+    chosen = mine and (mine["provider"], mine["model"]) in (found or [])
+    checks = [
+        (shutil.which("lh"), "lh 명령", """터미널에서 실행하고 새 창 열기: echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc"""),
+        (works(plan.identity), "git 이름과 메일", 'git config --global user.name "이름" 그리고 git config --global user.email "메일"'),
+        (shutil.which("pi"), "Pi", "npm install -g @earendil-works/pi-coding-agent"),
+        (found, "Pi에 등록된 모델", "lh model을 실행하면 방법이 나와요"),
+    ]
+    if mine or settings.FILE.exists():
+        checks.append((chosen, f"고른 모델{': ' + mine['model'] if mine else ''}", "lh model로 다시 고르기"))
+    return [f"{'정상' if ok else '확인'}  {name}" + ("" if ok else f" → {fix}") for ok, name, fix in checks]
+
+
+def uninstall():
+    lines = []
+    if LINK.is_symlink() and LINK.resolve() == TARGET:
+        LINK.unlink()
+        lines.append(f"지웠어요: {LINK}")
+    if settings.FOLDER.exists():
+        shutil.rmtree(settings.FOLDER)
+        lines.append(f"지웠어요: {settings.FOLDER} (고른 모델과 채팅 기록)")
+    return [*(lines or ["지울 것이 없어요."]), "",
+            f"마지막으로 이 폴더를 지우면 끝이에요: {harness.HOME}",
+            "만든 프로젝트와 Pi는 그대로 있어요. 프로젝트 안의 .harness 폴더는 계획과 기록이라 지워도 돼요."]

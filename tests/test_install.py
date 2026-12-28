@@ -1,4 +1,5 @@
 """빈 컴퓨터를 흉내 낸 홈 폴더와 가짜 Pi로 lh를 처음부터 끝까지 써 본다. 모델은 부르지 않는다."""
+import json
 import os
 import pty
 import subprocess
@@ -49,6 +50,7 @@ class TestInstall(unittest.TestCase):
         self.assertIn("등록했어요", self.lh("setup"))
         self.assertNotIn("등록했어요", self.lh("setup"))
         self.assertNotIn("확인  ", self.lh("doctor"))
+        self.assertTrue((self.home / ".pi/agent/extensions/lh.ts").resolve().samefile(LH.parent / "chat.ts"))
         self.lh("chat", "가계부", typed="9\n2\n")   # 없는 번호는 다시 묻는다
         project = self.home / "Projects/가계부"
         words = self.called.read_text().splitlines()
@@ -60,6 +62,15 @@ class TestInstall(unittest.TestCase):
         self.assertIn("지웠어요", self.lh("uninstall"))
         self.assertEqual([p for p in self.everything() if not p.startswith("Projects/")], [])
         self.assertTrue((project / ".git").exists())
+
+    def test_open_from_pi(self):
+        self.assertIn("lh model", self.lh("open", "가계부"))   # 아직 모델을 고르지 않았다
+        self.lh("model", typed="1\n")
+        got = json.loads(self.lh("open", "가계부"))
+        self.assertEqual((got["root"], got["model"]), (str(self.home / "Projects/가계부"), "qwen2.5-coder:7b"))
+        self.assertIn("start_work", got["tools"])
+        self.assertNotIn("bash", got["tools"])
+        self.assertIn("아직 계획이 없다", got["prompt"])
 
     def test_choose_again_keeps_before(self):
         self.lh("model", typed="1\n")

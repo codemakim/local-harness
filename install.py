@@ -1,4 +1,4 @@
-"""lh 명령을 등록하고, 점검하고, 지운다. 다른 프로그램은 설치하지도 지우지도 않는다."""
+"""lh 명령과 Pi의 /lh를 등록하고, 점검하고, 지운다. 다른 프로그램은 설치하지도 지우지도 않는다."""
 import shutil
 from pathlib import Path
 
@@ -7,21 +7,30 @@ import plan
 import settings
 from plan import Stop
 
-LINK = Path.home() / ".local/bin/lh"
-TARGET = harness.HOME / "lh"
+LINKS = {   # 무엇: (놓을 곳, 저장소의 파일)
+    "lh 명령": (Path.home() / ".local/bin/lh", harness.HOME / "lh"),
+    "Pi의 /lh": (settings.PI / "extensions/lh.ts", harness.HOME / "chat.ts"),
+}
+
+
+def linked(name):
+    link, target = LINKS[name]
+    return link.is_symlink() and link.resolve() == target
 
 
 def setup():
     lines = []
-    if not (LINK.is_symlink() and LINK.resolve() == TARGET):
-        ours = LINK.is_symlink() and (not LINK.exists() or (LINK.resolve().parent / "harness.py").exists())   # 끊긴 링크나 다른 곳에 받은 하네스
-        if LINK.exists() and not ours:
-            raise Stop(f"{LINK}에 다른 파일이 있어요. 먼저 확인하세요.")
-        LINK.parent.mkdir(parents=True, exist_ok=True)
-        LINK.unlink(missing_ok=True)
-        LINK.symlink_to(TARGET)
-        lines.append("lh 명령을 등록했어요.")
-    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치고, 없으면 시작하세요: lh chat 가계부"]
+    for name, (link, target) in LINKS.items():
+        if linked(name):
+            continue
+        ours = link.is_symlink() and (not link.exists() or (link.resolve().parent / "harness.py").exists())   # 끊긴 링크나 다른 곳에 받은 하네스
+        if link.exists() and not ours:
+            raise Stop(f"{link}에 다른 파일이 있어요. 먼저 확인하세요.")
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+        lines.append(f"등록했어요: {name}")
+    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치고, 없으면 시작하세요: lh chat 가계부", "Pi를 새로 열면 그 안에서 /lh 가계부 로도 돼요."]
 
 
 def doctor():
@@ -36,6 +45,7 @@ def doctor():
         (shutil.which("lh"), "lh 명령", """터미널에서 실행하고 새 창 열기: echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc"""),
         (works(plan.identity), "git 이름과 메일", 'git config --global user.name "이름" 그리고 git config --global user.email "메일"'),
         (shutil.which("pi"), "Pi", "npm install -g @earendil-works/pi-coding-agent"),
+        (linked("Pi의 /lh"), "Pi의 /lh", f"{harness.HOME / 'lh'} setup"),
         (found, "Pi에 등록된 모델", "lh model을 실행하면 방법이 나와요"),
     ]
     if mine or settings.FILE.exists():
@@ -45,9 +55,10 @@ def doctor():
 
 def uninstall():
     lines = []
-    if LINK.is_symlink() and LINK.resolve() == TARGET:
-        LINK.unlink()
-        lines.append(f"지웠어요: {LINK}")
+    for name, (link, _target) in LINKS.items():
+        if linked(name):
+            link.unlink()
+            lines.append(f"지웠어요: {link}")
     if settings.FOLDER.exists():
         shutil.rmtree(settings.FOLDER)
         lines.append(f"지웠어요: {settings.FOLDER} (고른 모델과 채팅 기록)")

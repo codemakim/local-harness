@@ -1,15 +1,21 @@
-// 채팅 속 모델의 도구. 규칙과 저장은 모두 파이썬(plan.py)이 맡고, 여기서는 묻고 전해 주기만 한다.
+// 채팅 속 모델의 도구. lh chat으로 열면 바로 켜지고, 평소의 Pi에서는 /lh로 켠다.
+// 규칙과 저장은 모두 파이썬(plan.py)이 맡고, 여기서는 묻고 전해 주기만 한다.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const LH = process.env.LH ?? "";
+const LH = process.env.LH ?? join(dirname(realpathSync(fileURLToPath(import.meta.url))), "lh");   // Pi에는 링크로 들어가 있다
 const say = (text: string) => ({ content: [{ type: "text" as const, text }], details: {} });
 const strings = (description: string) => Type.Array(Type.String(), { description });
 
-function lh(cwd: string, name: string, params: unknown = {}) {
-  const result = spawnSync("python3", [LH, "tool", name], { cwd, input: JSON.stringify(params), encoding: "utf8", timeout: 30000 });
+const lh = (cwd: string, name: string, params: unknown = {}) => call(cwd, ["tool", name], params);
+
+function call(cwd: string, words: string[], params: unknown = {}) {
+  const result = spawnSync("python3", [LH, ...words], { cwd, input: JSON.stringify(params), encoding: "utf8", timeout: 30000 });
   if (result.status !== 0) throw new Error((result.stderr || result.stdout || "도구를 실행하지 못했다.").trim());
   return result.stdout.trim();
 }
@@ -24,12 +30,56 @@ const show = (label: string, detail: (args: any) => string, done: (text: string)
 });
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.LH) return void addTools(pi, cwd => cwd);
+
+  let on: { root: string; prompt: string; before: { tools: string[]; model: any } } | null = null;
+  let busy: (() => boolean) | null = null;
+  pi.registerCommand("lh", {
+    description: "로컬 하네스 켜고 끄기. /lh 또는 /lh 가계부",
+    handler: async (args, ctx) => {
+      const name = args.trim();
+      if (busy?.()) return ctx.ui.notify("하네스가 일하는 중이에요. 끝난 뒤에 다시 하세요.", "warning");
+      if (on && !name) {
+        pi.setActiveTools(on.before.tools);
+        if (on.before.model) await pi.setModel(on.before.model);
+        on = null;
+        ctx.ui.setStatus("lh", undefined);
+        return ctx.ui.notify("하네스를 껐어요. 평소의 Pi예요.", "info");
+      }
+      let next: any;
+      const open = (folder: string) => { next = JSON.parse(call(ctx.cwd, ["open", folder])); };
+      try {
+        try { open(name || "."); } catch (error: any) {
+          if (name || !error.message.startsWith("만들 프로젝트의 이름")) throw error;   // 여기는 프로젝트 폴더가 아니다. 이름을 묻는다
+          const typed = (await ctx.ui.input("프로젝트 이름을 적어 주세요. 있으면 열고, 없으면 새로 만들어요", "예: 가계부"))?.trim();
+          if (!typed) return;
+          open(typed);
+        }
+      } catch (error: any) { return ctx.ui.notify(error.message, "error"); }
+      const before = on?.before ?? { tools: pi.getActiveTools(), model: ctx.model };
+      const model = ctx.modelRegistry.find(next.provider, next.model);
+      if (!model || !(await pi.setModel(model))) return ctx.ui.notify(`Pi에서 ${next.model}을(를) 찾지 못했어요. 터미널에서 lh model로 다시 고르세요.`, "error");
+      busy ??= addTools(pi, () => on!.root);
+      pi.setActiveTools(next.tools);
+      on = { root: next.root, prompt: `${next.prompt}\n\n프로젝트 폴더: ${next.root}\n파일은 이 폴더의 것만, 전체 경로로 읽는다.`, before };
+      ctx.ui.setStatus("lh", "하네스: " + next.root.split("/").at(-1));
+      ctx.ui.notify(`하네스를 켰어요 (${next.model}). 무엇을 만들지 말해 주세요. 끄려면 /lh`, "info");
+    },
+  });
+  pi.on("before_agent_start", event => {
+    if (on) event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, harness: on.prompt };
+    else if (event.systemPromptOptions.sections) delete event.systemPromptOptions.sections.harness;
+  });
+}
+
+// 도구를 등록하고, 지금 일하는 중인지 알려 주는 함수를 돌려준다
+function addTools(pi: ExtensionAPI, rootOf: (cwd: string) => string) {
   let worker: ChildProcess | null = null;
   const passes = (name: string, label: string, detail: (args: any) => string, description: string, properties: Parameters<typeof Type.Object>[0]) =>
     pi.registerTool({
       name, label, description, promptSnippet: description, executionMode: "sequential", parameters: Type.Object(properties),
       ...show(label, detail),
-      async execute(_id, params, _signal, _update, ctx) { return say(lh(ctx.cwd, name, params)); },
+      async execute(_id, params, _signal, _update, ctx) { return say(lh(rootOf(ctx.cwd), name, params)); },
     });
 
   pi.registerTool({
@@ -62,7 +112,7 @@ export default function (pi: ExtensionAPI) {
     ...show("시작", () => "", text => text.startsWith("시작했다") ? "일을 시작했어요." : "시작하지 않았어요."),
     async execute(_id, { message }, _signal, _update, ctx) {
       if (worker) throw new Error("이미 일하고 있다.");
-      const cwd = ctx.cwd;
+      const cwd = rootOf(ctx.cwd);
       const yes = "시작해요";
       if ((await ctx.ui.select(message + "\n\n" + lh(cwd, "summary"), [yes, "아직이요. 바꿀 게 있어요"])) !== yes) return say("사용자가 아직 시작하지 말라고 했다. 무엇을 바꿀지 묻는다.");
       worker = spawn("python3", [LH, "run", "."], { cwd, stdio: ["ignore", "pipe", "pipe"] });
@@ -85,4 +135,5 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.on("session_shutdown", () => { worker?.kill("SIGTERM"); });
+  return () => worker !== null;
 }

@@ -1,5 +1,6 @@
 """이 컴퓨터의 개인 설정. 어떤 모델을 쓸지 고르고 저장소 밖에 적어 둔다."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -8,7 +9,8 @@ from pathlib import Path
 
 from plan import Stop
 
-FOLDER = Path.home() / ".config/local-harness"   # 하네스가 저장소 밖에 만드는 것은 이 폴더와 lh 링크뿐이다
+FOLDER = Path.home() / ".config/local-harness"   # 하네스가 저장소 밖에 만드는 것은 이 폴더와 install.py의 링크뿐이다
+PI = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent").expanduser()   # 평소에 쓰는 Pi의 설정 폴더
 FILE = FOLDER / "config.toml"
 
 NO_PI = "Pi가 없어요. 먼저 설치하세요: npm install -g @earendil-works/pi-coding-agent"

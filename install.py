@@ -30,7 +30,7 @@ def setup():
         link.unlink(missing_ok=True)
         link.symlink_to(target)
         lines.append(f"등록했어요: {name}")
-    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치고, 없으면 시작하세요: lh chat 가계부", "Pi를 새로 열면 그 안에서 /lh 가계부 로도 돼요."]
+    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치세요. 다음은 lh model로 모델을 고르고, pi를 새로 열어 /lh를 치면 돼요."]
 
 
 def doctor():

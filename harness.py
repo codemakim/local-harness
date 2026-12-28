@@ -15,6 +15,7 @@ import plan
 from plan import Stop, git
 
 HOME = Path(__file__).resolve().parent
+CONFIG = Path.home() / ".config/local-harness/config.toml"   # 개인 설정. 없어도 된다
 
 
 def load_flow(path=HOME / "flow.toml"):
@@ -28,10 +29,18 @@ def load_flow(path=HOME / "flow.toml"):
     return flow
 
 
-def command(parts, mine, prompt):
-    """flow.toml의 Pi 명령에 고른 모델과 글을 채운다."""
-    values = {"{provider}": mine["provider"], "{model}": mine["model"], "{prompt}": prompt}
-    return [values.get(part, part) for part in parts]
+def before():
+    """일하는 Pi 앞에 붙일 명령. 샌드박스나 차례를 기다리는 도구를 쓰는 사람만 적는다."""
+    try:
+        return tomllib.loads(CONFIG.read_text()).get("before", []) if CONFIG.exists() else []
+    except tomllib.TOMLDecodeError as error:
+        raise Stop(f"{CONFIG}을 읽을 수 없어요: {error}")
+
+
+def command(parts, model, prompt):
+    """flow.toml의 Pi 명령을 채운다. model은 (provider, 모델 id)이고, 비었으면 Pi의 기본 모델을 쓴다."""
+    values = {"{prompt}": [prompt], "{model}": ["--provider", model[0], "--model", model[1]] if model else []}
+    return [word for part in parts for word in values.get(part, [part])]
 
 
 def changed(root):
@@ -40,8 +49,8 @@ def changed(root):
 
 
 class Run:
-    def __init__(self, root, flow, mine):
-        self.root, self.flow, self.mine = Path(root).resolve(), flow, mine
+    def __init__(self, root, flow, model=(), before=()):
+        self.root, self.flow, self.model, self.before = Path(root).resolve(), flow, model, before
         plan.identity()
         self.box = plan.box(self.root)
         if changed(self.root):
@@ -170,7 +179,7 @@ def call(run, name, error):
     values = {"do": task["do"], "examples": "\n".join("- " + e for e in task["examples"]), "files": ", ".join(task["files"]), "test": task["test"], "check": task["check"],
               "error": f"\n지난번에 이런 이유로 실패했다. 이것부터 고친다.\n{error}" if error else ""}
     prompt = re.sub(r"\{(\w+)\}", lambda found: values.get(found[1], found[0]), prompt)
-    words = [*run.mine["before"], *command(run.flow["pi"]["work"], run.mine, prompt)]
+    words = [*run.before, *command(run.flow["pi"]["work"], run.model, prompt)]
     head = git(run.root, "rev-parse", "HEAD").strip()
     failed, late = "", threading.Event()
     with open(run.box / "stderr.txt", "w+") as errors:
@@ -205,7 +214,7 @@ def call(run, name, error):
     if late.is_set():
         return f"{run.flow['limits']['minutes']}분이 지나서 멈췄어요."
     if failed or code:
-        raise Stop(f"모델({run.mine['model']})이 일을 마치지 못했어요: {failed or noise or code}\n로컬 서버가 켜져 있는지 보고, 모델을 바꾸려면 Pi에서 /lh model을 치세요.")
+        raise Stop(f"모델({run.model[1] if run.model else 'Pi의 기본 모델'})이 일을 마치지 못했어요: {failed or noise or code}\n로컬 서버가 켜져 있는지 보고, 모델을 바꾸려면 Pi에서 /model을 치세요.")
     return ""
 
 

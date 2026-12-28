@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """하네스는 Pi 안에서 /lh로 씁니다. 터미널에서는 이런 것만 합니다.
 
-lh run [폴더]    남은 작업 바로 시작하기
+lh run [폴더]    남은 작업 바로 시작하기. Pi의 기본 모델이 한다
 lh practice      모델을 시험할 연습 프로젝트 만들기
 lh setup         Pi에 /lh를 등록하고 점검하기
 lh doctor        점검만 하기
@@ -17,15 +17,11 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness
 import plan
-import settings
 
 
 def open_project(folder, limits, name="", init=False):
     """/lh를 켤 때 chat.ts가 부른다. 사용자에게 물어야 할 것이 남았으면 need로 알려 준다. 묻기 전에는 아무것도 만들지 않는다."""
     plan.identity()
-    mine = settings.read()
-    if not mine:
-        return {"need": "model"}
     projects = Path.home() / "Projects"
     if name:
         if name != Path(name).name or name.startswith((".", "-")):
@@ -49,7 +45,7 @@ def open_project(folder, limits, name="", init=False):
     prompt = (harness.HOME / "prompts/chat.md").read_text()
     for key, value in {**{k: str(v) for k, v in limits.items()}, "state": plan.show_plan(root)}.items():
         prompt = prompt.replace("{" + key + "}", value)
-    return {"root": str(root), "provider": mine["provider"], "model": mine["model"], "prompt": prompt, "tools": harness.load_flow()["pi"]["chat_tools"]}
+    return {"root": str(root), "prompt": prompt, "tools": harness.load_flow()["pi"]["chat_tools"]}
 
 
 def tool(name):
@@ -57,10 +53,6 @@ def tool(name):
     here, limits, given = Path.cwd(), harness.load_flow()["limits"], json.load(sys.stdin)
     if name == "open":
         return json.dumps(open_project(here, limits, **given), ensure_ascii=False)
-    if name == "models":
-        return json.dumps(settings.models())
-    if name == "choose":
-        return settings.choose(**given)
     if name == "outcome":
         return harness.outcome(here)
     allowed = {f.__name__: f for f in (plan.save_plan, plan.add_task, plan.remove_task, plan.show_plan, plan.summary)}
@@ -71,8 +63,8 @@ try:
     for number in (signal.SIGTERM, signal.SIGHUP):   # 멈추라는 신호가 와도 고치던 것을 되돌린다
         signal.signal(number, lambda *_: sys.exit(143))
     words = sys.argv[1:]
-    if words[:1] == ["run"] and len(words) <= 2 and not words[-1].startswith("-"):
-        status = harness.Run(words[1] if len(words) == 2 else ".", harness.load_flow(), settings.load()).start()
+    if words[:1] == ["run"] and len(words) in (1, 2, 4) and not words[-1].startswith("-"):   # 뒤의 둘은 chat.ts가 넘기는 provider와 모델
+        status = harness.Run(words[1] if len(words) > 1 else ".", harness.load_flow(), words[2:], harness.before()).start()
         print({"finished": "모두 끝났어요.", "needs_me": "멈췄어요. 작업을 고쳐서 다시 시작하세요."}[status])
         sys.exit(status != "finished")
     elif words == ["practice"]:

@@ -28,21 +28,9 @@ const show = (label: string, detail: (args: any) => string, done: (text: string)
 });
 
 export default function (pi: ExtensionAPI) {
-  let on: { root: string; prompt: string; before: { tools: string[]; model: any } } | null = null;
+  let on: { root: string; prompt: string; before: string[] } | null = null;
   let busy: (() => boolean) | null = null;
-  const HELP = "/lh 지금 폴더에서 켜기 · /lh init 지금 폴더 준비하고 켜기 · /lh model 모델 고르기 · /lh off 끄기";
-
-  async function useModel(ctx: any, provider: string, id: string) {
-    const model = ctx.modelRegistry.find(provider, id);
-    if (!model || !(await pi.setModel(model))) throw new Error(`Pi에서 ${id}을(를) 찾지 못했어요. /lh model로 다시 고르세요.`);
-  }
-
-  async function chooseModel(ctx: any) {
-    const names = new Map<string, string[]>(JSON.parse(lh(ctx.cwd, "models")).map((m: string[]) => [`${m[1]} (${m[0]})`, m]));
-    const picked = names.get(await ctx.ui.select("하네스에서 어떤 모델을 쓸까요?", [...names.keys()]) ?? "");
-    if (picked) lh(ctx.cwd, "choose", { provider: picked[0], model: picked[1] });
-    return picked;
-  }
+  const HELP = "/lh 지금 폴더에서 켜기 · /lh init 지금 폴더 준비하고 켜기 · /lh off 끄기";
 
   // 파이썬이 더 물어야 할 것(need)을 알려 주면 묻고 다시 부른다. 사용자가 닫으면 null
   async function open(ctx: any, init: boolean) {
@@ -50,7 +38,6 @@ export default function (pi: ExtensionAPI) {
     while (true) {
       const got = JSON.parse(lh(ctx.cwd, "open", given));
       if (!got.need) return got;
-      if (got.need === "model" && !(await chooseModel(ctx))) return null;
       if (got.need === "name") {
         given.name = (await ctx.ui.input("여기는 프로젝트 폴더가 아니에요. ~/Projects의 어떤 프로젝트를 열까요? 없는 이름이면 새로 만들어요", "예: 가계부"))?.trim();
         if (!given.name) return null;
@@ -66,19 +53,17 @@ export default function (pi: ExtensionAPI) {
   async function turnOn(ctx: any, init: boolean) {
     const next = await open(ctx, init);
     if (!next) return ctx.ui.notify("하네스를 켜지 않았어요.", "info");
-    const before = { tools: pi.getActiveTools(), model: ctx.model };
-    await useModel(ctx, next.provider, next.model);
+    const before = pi.getActiveTools();
     busy ??= addTools(pi, () => on!.root);
     pi.setActiveTools(next.tools);
     on = { root: next.root, prompt: `${next.prompt}\n\n프로젝트 폴더: ${next.root}\n파일은 이 폴더의 것만, 전체 경로로 읽는다.`, before };
     ctx.ui.setStatus("lh", "하네스: " + basename(next.root));
-    ctx.ui.notify(`하네스를 켰어요 (${basename(next.root)}, ${next.model}). 무엇을 만들지 말해 주세요. 끄려면 /lh off`, "info");
+    ctx.ui.notify(`하네스를 켰어요 (${basename(next.root)}). 무엇을 만들지 말해 주세요. 모델은 /model로 바꾸고, 끄려면 /lh off`, "info");
   }
 
-  async function turnOff(ctx: any) {
+  function turnOff(ctx: any) {
     if (!on) return ctx.ui.notify("하네스는 꺼져 있어요.", "info");
-    pi.setActiveTools(on.before.tools);
-    if (on.before.model) await pi.setModel(on.before.model);
+    pi.setActiveTools(on.before);
     on = null;
     ctx.ui.setStatus("lh", undefined);
     ctx.ui.notify("하네스를 껐어요. 평소의 Pi예요.", "info");
@@ -89,14 +74,9 @@ export default function (pi: ExtensionAPI) {
     handler: async (args, ctx) => {
       const word = args.trim();
       try {
-        if (!["", "init", "model", "off"].includes(word)) return ctx.ui.notify(HELP, "warning");
+        if (!["", "init", "off"].includes(word)) return ctx.ui.notify(HELP, "warning");
         if (word && busy?.()) return ctx.ui.notify("하네스가 일하는 중이에요. 끝난 뒤에 다시 하세요.", "warning");
-        if (word === "off") return await turnOff(ctx);
-        if (word === "model") {
-          const picked = await chooseModel(ctx);
-          if (picked && on) await useModel(ctx, picked[0], picked[1]);
-          return picked && ctx.ui.notify(`이제 하네스는 ${picked[1]}을(를) 써요.`, "info");
-        }
+        if (word === "off") return turnOff(ctx);
         if (on) return ctx.ui.notify(`이미 켜져 있어요: ${on.root}\n${HELP}`, "info");
         await turnOn(ctx, word === "init");
       } catch (error: any) { ctx.ui.notify(error.message, "error"); }
@@ -149,9 +129,11 @@ function addTools(pi: ExtensionAPI, rootOf: () => string) {
     async execute(_id, { message }, _signal, _update, ctx) {
       if (worker) throw new Error("이미 일하고 있다.");
       const cwd = rootOf();
+      const model = ctx.model;   // 지금 대화하는 모델이 구현도 한다
+      if (!model) throw new Error("Pi에서 고른 모델이 없다. 사용자에게 /model로 고르라고 한다.");
       const yes = "시작해요";
-      if ((await ctx.ui.select(message + "\n\n" + lh(cwd, "summary"), [yes, "아직이요. 바꿀 게 있어요"])) !== yes) return say("사용자가 아직 시작하지 말라고 했다. 무엇을 바꿀지 묻는다.");
-      worker = spawn("python3", [LH, "run", "."], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      if ((await ctx.ui.select(message + "\n\n" + lh(cwd, "summary") + `\n\n일할 모델: ${model.id} (${model.provider})`, [yes, "아직이요. 바꿀 게 있어요"])) !== yes) return say("사용자가 아직 시작하지 말라고 했다. 무엇을 바꿀지 묻는다.");
+      worker = spawn("python3", [LH, "run", ".", model.provider, model.id], { cwd, stdio: ["ignore", "pipe", "pipe"] });
       let problem = "";
       worker.stdout?.setEncoding("utf8").on("data", (text: string) => {
         const now = text.split("\n").filter(line => line.startsWith("[")).at(-1);   // 예: [구현] 메모 지우기

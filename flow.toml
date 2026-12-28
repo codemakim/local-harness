@@ -1,5 +1,5 @@
 # 하네스의 설계도. 하네스는 이 파일대로 움직인다.
-# 쓸 모델은 여기가 아니라 ~/.config/local-harness/config.toml에 있다 (Pi에서 /lh model로 고른다).
+# 모델은 여기에 적지 않는다. Pi에서 지금 쓰는 모델을 따라간다.
 
 [limits]
 tries = 2       # 작업 하나를 최대 몇 번 시도할지
@@ -8,10 +8,10 @@ files = 2       # 작업 하나가 고칠 수 있는 파일 수
 examples = 5    # 작업 하나의 예시 수. 이보다 많으면 큰 작업이다
 
 [pi]
-# 일할 때. {prompt} 자리에 prompts/의 글이 들어간다. bash가 있어서 모델이 묻지 않고 명령을 실행한다
+# 일할 때. {prompt}에는 prompts/의 글이, {model}에는 Pi에서 쓰던 모델이 들어간다. bash가 있어서 모델이 묻지 않고 명령을 실행한다
 work = ["pi", "-p", "--mode", "json", "--no-session", "--no-approve",
   "--no-extensions", "--no-skills", "--no-mcp", "--no-context-files", "--tools", "read,bash,edit,write",
-  "--provider", "{provider}", "--model", "{model}", "--thinking", "medium", "{prompt}"]
+  "{model}", "--thinking", "medium", "{prompt}"]
 # /lh를 켰을 때 채팅에서 쓰는 도구. 코드를 고치거나 명령을 실행하는 도구가 없다
 chat_tools = ["read", "grep", "find", "ls", "ask_user", "save_plan", "add_task", "remove_task", "show_plan", "start_work"]
 

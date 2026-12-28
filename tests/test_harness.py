@@ -17,7 +17,6 @@ turn = pathlib.Path(".harness/turn"); n = int(turn.read_text()) if turn.exists()
 print(json.dumps({"type": "tool_execution_start", "toolName": "edit", "args": {"path": "a.py"}}), flush=True)
 exec(json.loads(sys.argv[1])[n])
 '''
-MINE = {"provider": "p", "model": "m", "before": []}
 LIMITS = {"files": 2, "examples": 5}
 
 
@@ -58,7 +57,7 @@ class TestFlow(Base):
         flow = copy.deepcopy(harness.load_flow())
         flow["limits"]["minutes"] = minutes
         flow["pi"]["work"] = [sys.executable, "-c", FAKE, json.dumps(turns)]
-        return harness.Run(self.root, flow, MINE).start()
+        return harness.Run(self.root, flow).start()
 
     def path(self):
         return [e["stage"] for e in harness.last_run(self.root)[0] if e["kind"] == "stage"]
@@ -128,11 +127,12 @@ class TestFlow(Base):
 
     def test_command_and_before(self):
         flow = harness.load_flow()
-        words = harness.command(flow["pi"]["work"], {"provider": "ollama", "model": "qwen", "before": []}, "할 일")
+        words = harness.command(flow["pi"]["work"], ("ollama", "qwen"), "할 일")
         self.assertEqual((words[words.index("--provider") + 1], words[words.index("--model") + 1], words[-1]), ("ollama", "qwen", "할 일"))
+        self.assertNotIn("--model", harness.command(flow["pi"]["work"], (), "할 일"))   # 없으면 Pi의 기본 모델
         flow["pi"]["work"] = ["-c", "raise SystemExit(3)"]   # before가 앞에 붙어야만 실행할 수 있는 명령이 된다
         with self.assertRaisesRegex(plan.Stop, "큰모델"):
-            harness.Run(self.root, flow, {"provider": "p", "model": "큰모델", "before": [sys.executable]}).start()
+            harness.Run(self.root, flow, ("p", "큰모델"), [sys.executable]).start()
 
 
 class TestPlan(Base):

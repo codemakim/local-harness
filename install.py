@@ -1,16 +1,26 @@
 """lh 명령과 Pi의 /lh를 등록하고, 점검하고, 지운다. 다른 프로그램은 설치하지도 지우지도 않는다."""
+import os
 import shutil
+import subprocess
 from pathlib import Path
 
 import harness
 import plan
-import settings
 from plan import Stop
 
+PI = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent").expanduser()
 LINKS = {   # 무엇: (놓을 곳, 저장소의 파일)
     "lh 명령": (Path.home() / ".local/bin/lh", harness.HOME / "lh"),
-    "Pi의 /lh": (settings.PI / "extensions/lh.ts", harness.HOME / "chat.ts"),
+    "Pi의 /lh": (PI / "extensions/lh.ts", harness.HOME / "chat.ts"),
 }
+
+
+def has_model():
+    """등록된 모델이 있으면 표가, 없으면 안내 글이 나온다. 일할 때처럼 확장은 끄고 묻는다."""
+    if not shutil.which("pi"):
+        return False
+    table = subprocess.run(["pi", "--no-extensions", "--list-models"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+    return any(line.split()[:2] == ["provider", "model"] for line in table.splitlines())
 
 
 def linked(name):
@@ -39,17 +49,13 @@ def doctor():
             return check()
         except Stop:
             return False
-    found, mine = works(settings.models), works(settings.read)
-    chosen = mine and (mine["provider"], mine["model"]) in (found or [])
     checks = [
         (shutil.which("lh"), "lh 명령", """터미널에서 실행하고 새 창 열기: echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc"""),
         (works(plan.identity), "git 이름과 메일", 'git config --global user.name "이름" 그리고 git config --global user.email "메일"'),
         (shutil.which("pi"), "Pi", "npm install -g @earendil-works/pi-coding-agent"),
         (linked("Pi의 /lh"), "Pi의 /lh", f"{harness.HOME / 'lh'} setup"),
-        (found, "Pi에 등록된 모델", "README의 준비물을 보고 ~/.pi/agent/models.json에 적기"),
+        (works(has_model), "Pi에 등록된 모델", "README의 준비물을 보고 ~/.pi/agent/models.json에 적기"),
     ]
-    if mine or settings.FILE.exists():
-        checks.append((chosen, f"고른 모델{': ' + mine['model'] if mine else ''}", "Pi에서 /lh model"))
     return [f"{'정상' if ok else '확인'}  {name}" + ("" if ok else f" → {fix}") for ok, name, fix in checks]
 
 
@@ -59,9 +65,9 @@ def uninstall():
         if linked(name):
             link.unlink()
             lines.append(f"지웠어요: {link}")
-    if settings.FOLDER.exists():
-        shutil.rmtree(settings.FOLDER)
-        lines.append(f"지웠어요: {settings.FOLDER} (고른 모델)")
+    if harness.CONFIG.parent.exists():
+        shutil.rmtree(harness.CONFIG.parent)
+        lines.append(f"지웠어요: {harness.CONFIG.parent} (개인 설정)")
     return [*(lines or ["지울 것이 없어요."]), "",
             f"마지막으로 이 폴더를 지우면 끝이에요: {harness.HOME}",
             "만든 프로젝트와 Pi는 그대로 있어요. 프로젝트 안의 .harness 폴더는 계획과 기록이라 지워도 돼요."]

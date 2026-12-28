@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""lh               지금 폴더에서 모델과 채팅하기
-lh chat 이름     그 이름의 프로젝트에서 채팅하기. 없으면 ~/Projects에 새로 만든다
+"""하네스는 Pi 안에서 /lh로 씁니다. 터미널에서는 이런 것만 합니다.
+
 lh run [폴더]    남은 작업 바로 시작하기
-lh model         쓸 모델 다시 고르기
-lh practice      연습 프로젝트를 처음 상태로 만들기
-lh setup         lh 명령 등록하고 점검하기
+lh practice      모델을 시험할 연습 프로젝트 만들기
+lh setup         Pi에 /lh를 등록하고 점검하기
 lh doctor        점검만 하기
 lh uninstall     설치한 것 지우기"""
 import json
-import os
 import signal
 import sys
 from pathlib import Path
@@ -22,78 +20,61 @@ import plan
 import settings
 
 
-def prepare(folder):
-    """프로젝트 폴더를 준비하고, 채팅을 열 때 필요한 것을 모은다. lh chat과 Pi의 /lh가 같이 쓴다."""
-    root = Path(folder).expanduser()
-    if len(root.parts) == 1 and not root.exists():   # 이름만 적었으면 ~/Projects에 있는 프로젝트다
-        root = Path.home() / "Projects" / root
-    root = root.resolve()
-    if root in (harness.HOME, Path.home(), Path.home() / "Projects"):
-        raise plan.Stop("만들 프로젝트의 이름도 적어 주세요. 예: lh chat 가계부 (Pi 안에서는 /lh 가계부)")
+def open_project(folder, limits, name="", init=False):
+    """/lh를 켤 때 chat.ts가 부른다. 사용자에게 물어야 할 것이 남았으면 need로 알려 준다. 묻기 전에는 아무것도 만들지 않는다."""
     plan.identity()
-    mine = settings.load()   # 모델이 없으면 여기서 멈춘다. 그 전에는 폴더를 만들지 않는다
-    if not root.exists() or all(p.name == ".DS_Store" for p in root.iterdir()):
-        root.mkdir(parents=True, exist_ok=True)
-        (root / ".gitignore").write_text("__pycache__/\nnode_modules/\n.DS_Store\n")
-        for words in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "시작"]):
-            plan.git(root, *words)
+    mine = settings.read()
+    if not mine:
+        return {"need": "model"}
+    projects = Path.home() / "Projects"
+    if name:
+        if name != Path(name).name or name.startswith((".", "-")):
+            raise plan.Stop(f"폴더 이름으로 쓸 수 없어요: {name}")
+        folder = projects / name
+        if not folder.exists():
+            folder.mkdir(parents=True)
+            init = True
+    not_projects = (harness.HOME, Path.home().resolve(), projects.resolve())
+    root = folder.resolve()
+    if root in not_projects:
+        return {"need": "name"}
+    top = plan.top(root)
+    if top and top not in not_projects:
+        root = top   # 저장소 안쪽 폴더에서 열었으면 저장소 전체가 프로젝트다
+    if not plan.ready(root):
+        if not init:
+            return {"need": "init", "root": str(root), "files": len(plan.inside(root))}
+        plan.start(root)
     plan.box(root)
-    flow = harness.load_flow()
     prompt = (harness.HOME / "prompts/chat.md").read_text()
-    for key, value in {**{k: str(v) for k, v in flow["limits"].items()}, "state": plan.show_plan(root)}.items():
+    for key, value in {**{k: str(v) for k, v in limits.items()}, "state": plan.show_plan(root)}.items():
         prompt = prompt.replace("{" + key + "}", value)
-    return root, mine, prompt, flow["pi"]["chat"]
-
-
-def chat(folder):
-    root, mine, prompt, parts = prepare(folder)
-    command = harness.command(parts, mine, prompt)
-    # 채팅용 Pi 설정은 따로 둔다. 평소에 쓰는 Pi의 설정은 바뀌지 않는다
-    home, own = settings.PI, settings.FOLDER / "pi"
-    own.mkdir(exist_ok=True)
-    for name in ("models.json", "auth.json"):
-        if (home / name).exists() and not (own / name).exists():
-            (own / name).unlink(missing_ok=True)
-            (own / name).symlink_to(home / name)
-    path = own / "settings.json"
-    old = json.loads(path.read_text()) if path.exists() else {}
-    path.write_text(json.dumps({**old, "hideThinkingBlock": True, "quietStartup": True}, indent=1))
-    os.environ["PI_CODING_AGENT_DIR"] = str(own)
-    os.chdir(root)
-    os.environ["LH"] = str(harness.HOME / "lh")
-    os.execvp(command[0], command)
-
-
-def show(folder):
-    """Pi 안에서 /lh를 쳤을 때 chat.ts가 읽는다."""
-    root, mine, prompt, parts = prepare(folder)
-    return json.dumps({"root": str(root), "provider": mine["provider"], "model": mine["model"], "prompt": prompt, "tools": parts[parts.index("--tools") + 1].split(",")}, ensure_ascii=False)
+    return {"root": str(root), "provider": mine["provider"], "model": mine["model"], "prompt": prompt, "tools": harness.load_flow()["pi"]["chat_tools"]}
 
 
 def tool(name):
-    """채팅 속 모델이 부르는 도구. 받는 것은 표준 입력의 JSON."""
+    """chat.ts가 부른다. 받는 것은 표준 입력의 JSON."""
+    here, limits, given = Path.cwd(), harness.load_flow()["limits"], json.load(sys.stdin)
+    if name == "open":
+        return json.dumps(open_project(here, limits, **given), ensure_ascii=False)
+    if name == "models":
+        return json.dumps(settings.models())
+    if name == "choose":
+        return settings.choose(**given)
     if name == "outcome":
-        return harness.outcome(Path.cwd())
+        return harness.outcome(here)
     allowed = {f.__name__: f for f in (plan.save_plan, plan.add_task, plan.remove_task, plan.show_plan, plan.summary)}
-    return allowed[name](Path.cwd(), harness.load_flow()["limits"], **json.load(sys.stdin))
+    return allowed[name](here, limits, **given)
 
 
 try:
     for number in (signal.SIGTERM, signal.SIGHUP):   # 멈추라는 신호가 와도 고치던 것을 되돌린다
         signal.signal(number, lambda *_: sys.exit(143))
     words = sys.argv[1:]
-    if any(word.startswith("-") for word in words):   # --help를 프로젝트 이름으로 보지 않는다
-        print(__doc__)
-    elif not words:
-        chat(".")
-    elif words[:1] == ["chat"] and len(words) <= 2:
-        chat(words[1] if len(words) == 2 else ".")
-    elif words[:1] == ["run"] and len(words) <= 2:
+    if words[:1] == ["run"] and len(words) <= 2 and not words[-1].startswith("-"):
         status = harness.Run(words[1] if len(words) == 2 else ".", harness.load_flow(), settings.load()).start()
         print({"finished": "모두 끝났어요.", "needs_me": "멈췄어요. 작업을 고쳐서 다시 시작하세요."}[status])
         sys.exit(status != "finished")
-    elif words == ["model"]:
-        settings.choose()
     elif words == ["practice"]:
         import practice_project
         folder = practice_project.make(harness.HOME / "practice")
@@ -101,8 +82,6 @@ try:
     elif words in (["setup"], ["doctor"], ["uninstall"]):
         import install
         print("\n".join(getattr(install, words[0])()))
-    elif words[:1] == ["open"] and len(words) == 2:
-        print(show(words[1]))
     elif words[:1] == ["tool"] and len(words) == 2:
         print(tool(words[1]))
     else:

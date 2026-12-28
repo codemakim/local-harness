@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tomllib
 from pathlib import Path
 
@@ -14,7 +13,7 @@ PI = Path(os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi/agent").ex
 FILE = FOLDER / "config.toml"
 
 NO_PI = "Pi가 없어요. 먼저 설치하세요: npm install -g @earendil-works/pi-coding-agent"
-NO_MODEL = """Pi에 등록된 모델이 없어요. 쓰는 로컬 서버를 ~/.pi/agent/models.json에 적고 다시 실행하세요.
+NO_MODEL = """Pi에 등록된 모델이 없어요. 쓰는 로컬 서버를 ~/.pi/agent/models.json에 적고 Pi를 새로 여세요.
 예: Ollama에서 qwen2.5-coder:7b를 쓸 때
 
 {
@@ -39,7 +38,10 @@ def models():
     result = subprocess.run(["pi", "--no-extensions", "--list-models"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
     if result.returncode:
         raise Stop("Pi가 모델 목록을 주지 않아요: " + (result.stderr or result.stdout).strip()[-500:])
-    return parse(result.stdout)
+    found = parse(result.stdout)
+    if not found:
+        raise Stop(NO_MODEL)
+    return found
 
 
 def parse(table):
@@ -61,40 +63,23 @@ def read():
 
 
 def load():
-    """고른 모델. 아직 안 골랐으면 지금 묻는다."""
     if not shutil.which("pi"):
         raise Stop(NO_PI)
-    return read() or choose()
-
-
-def choose():
-    found = models()
-    if not found:
-        raise Stop(NO_MODEL)
-    if not sys.stdin.isatty():
-        raise Stop("아직 모델을 고르지 않았어요. 터미널에서 lh model을 실행하세요.")
-    old = read() or {"before": []}
-    print("어떤 모델을 쓸까요?")
-    for i, (provider, model) in enumerate(found, 1):
-        print(f"  {i}. {model} ({provider})")
-    while True:
-        try:
-            answer = input(f"번호 (1~{len(found)}): ").strip()
-        except EOFError:
-            raise Stop("고르지 않았어요.")
-        if answer.isdecimal() and 1 <= int(answer) <= len(found):
-            break
-    provider, model = found[int(answer) - 1]
-    mine = {"provider": provider, "model": model, "before": old["before"]}
-    write(mine)
-    print(f"{model}을(를) 써요. 바꾸려면 lh model")
+    mine = read()
+    if not mine:
+        raise Stop("아직 모델을 고르지 않았어요. Pi를 열고 /lh model을 치세요.")
     return mine
+
+
+def choose(provider, model):
+    write({"provider": provider, "model": model, "before": (read() or {"before": []})["before"]})
+    return "골랐다."
 
 
 def write(mine):
     FOLDER.mkdir(parents=True, exist_ok=True)
     quote = lambda value: json.dumps(value, ensure_ascii=False)   # 이 정도 글자와 목록은 JSON과 TOML의 모양이 같다
-    FILE.write_text(f"""# lh model로 다시 고를 수 있다
+    FILE.write_text(f"""# Pi에서 /lh model로 다시 고를 수 있다
 provider = {quote(mine["provider"])}
 model = {quote(mine["model"])}
 # 일하는 Pi 앞에 붙일 명령. 샌드박스나 순서를 기다리는 도구를 쓸 때만 적는다

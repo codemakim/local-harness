@@ -24,11 +24,34 @@ def identity():
     return True
 
 
+def top(folder):
+    """이 폴더가 들어 있는 git 저장소. 없으면 None."""
+    result = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=folder, capture_output=True, text=True)
+    return None if result.returncode else Path(result.stdout.strip()).resolve()
+
+
+def ready(root):
+    """되돌아갈 저장 지점이 있는 git 저장소인지."""
+    return (root / ".git").exists() and not subprocess.run(["git", "rev-parse", "--verify", "-q", "HEAD"], cwd=root, capture_output=True).returncode
+
+
+def inside(root):
+    return [p.name for p in root.iterdir() if p.name not in (".DS_Store", ".git")]
+
+
+def start(root):
+    """git 저장소를 만들고 지금 있는 파일을 첫 저장 지점으로 남긴다."""
+    if not (root / ".gitignore").exists():
+        (root / ".gitignore").write_text("__pycache__/\nnode_modules/\n.DS_Store\n.env\n")
+    for words in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "시작"]):
+        git(root, *words)
+
+
 def box(root):
     """.harness 폴더. git에는 올라가지 않게 한다."""
     root = Path(root)
     if not (root / ".git").exists():
-        raise Stop("git 저장소가 아니에요. 실패하면 되돌리려고 git을 써요. 이 폴더에서 먼저 실행하세요: git init && git add -A && git commit -m 시작")
+        raise Stop("git 저장소가 아니에요. 실패하면 되돌리려고 git을 써요. Pi에서 /lh init을 치면 준비해 줘요.")
     folder = root / ".harness"
     folder.mkdir(exist_ok=True)
     exclude = root / git(root, "rev-parse", "--git-path", "info/exclude").strip()

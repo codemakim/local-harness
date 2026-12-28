@@ -30,7 +30,7 @@ def load_flow(path=HOME / "flow.toml"):
 
 def command(parts, mine, prompt):
     """flow.toml의 Pi 명령에 고른 모델과 글을 채운다."""
-    values = {"{provider}": mine["provider"], "{model}": mine["model"], "{prompt}": prompt, "{extension}": str(HOME / "chat.ts")}
+    values = {"{provider}": mine["provider"], "{model}": mine["model"], "{prompt}": prompt}
     return [values.get(part, part) for part in parts]
 
 
@@ -205,7 +205,7 @@ def call(run, name, error):
     if late.is_set():
         return f"{run.flow['limits']['minutes']}분이 지나서 멈췄어요."
     if failed or code:
-        raise Stop(f"모델({run.mine['model']})이 일을 마치지 못했어요: {failed or noise or code}\n로컬 서버가 켜져 있는지 보고, 모델을 바꾸려면 lh model을 실행하세요.")
+        raise Stop(f"모델({run.mine['model']})이 일을 마치지 못했어요: {failed or noise or code}\n로컬 서버가 켜져 있는지 보고, 모델을 바꾸려면 Pi에서 /lh model을 치세요.")
     return ""
 
 

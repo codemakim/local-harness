@@ -1,5 +1,5 @@
 # 하네스의 설계도. 하네스는 이 파일대로 움직인다.
-# 쓸 모델은 여기가 아니라 ~/.config/local-harness/config.toml에 있다 (lh model로 고른다).
+# 쓸 모델은 여기가 아니라 ~/.config/local-harness/config.toml에 있다 (Pi에서 /lh model로 고른다).
 
 [limits]
 tries = 2       # 작업 하나를 최대 몇 번 시도할지
@@ -12,11 +12,8 @@ examples = 5    # 작업 하나의 예시 수. 이보다 많으면 큰 작업이
 work = ["pi", "-p", "--mode", "json", "--no-session", "--no-approve",
   "--no-extensions", "--no-skills", "--no-mcp", "--no-context-files", "--tools", "read,bash,edit,write",
   "--provider", "{provider}", "--model", "{model}", "--thinking", "medium", "{prompt}"]
-# 채팅할 때. 코드를 고치거나 명령을 실행하는 도구가 없다
-chat = ["pi", "--no-approve", "--no-extensions", "--no-skills", "--no-mcp", "--no-context-files",
-  "--extension", "{extension}", "--tools", "read,grep,find,ls,ask_user,save_plan,add_task,remove_task,show_plan,start_work",
-  "--provider", "{provider}", "--model", "{model}", "--thinking", "medium",
-  "--append-system-prompt", "{prompt}"]
+# /lh를 켰을 때 채팅에서 쓰는 도구. 코드를 고치거나 명령을 실행하는 도구가 없다
+chat_tools = ["read", "grep", "find", "ls", "ask_user", "save_plan", "add_task", "remove_task", "show_plan", "start_work"]
 
 # 작업의 예시로 테스트를 먼저 만든다. 이미 있으면 넘어간다
 [stages.test]

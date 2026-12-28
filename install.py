@@ -30,7 +30,7 @@ def setup():
         link.unlink(missing_ok=True)
         link.symlink_to(target)
         lines.append(f"등록했어요: {name}")
-    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치세요. 다음은 lh model로 모델을 고르고, pi를 새로 열어 /lh를 치면 돼요."]
+    return [*lines, *doctor(), "", "'확인'이 있으면 그것부터 고치세요. 없으면 프로젝트 폴더에서 pi를 새로 열고 /lh를 치세요."]
 
 
 def doctor():
@@ -46,10 +46,10 @@ def doctor():
         (works(plan.identity), "git 이름과 메일", 'git config --global user.name "이름" 그리고 git config --global user.email "메일"'),
         (shutil.which("pi"), "Pi", "npm install -g @earendil-works/pi-coding-agent"),
         (linked("Pi의 /lh"), "Pi의 /lh", f"{harness.HOME / 'lh'} setup"),
-        (found, "Pi에 등록된 모델", "lh model을 실행하면 방법이 나와요"),
+        (found, "Pi에 등록된 모델", "README의 준비물을 보고 ~/.pi/agent/models.json에 적기"),
     ]
     if mine or settings.FILE.exists():
-        checks.append((chosen, f"고른 모델{': ' + mine['model'] if mine else ''}", "lh model로 다시 고르기"))
+        checks.append((chosen, f"고른 모델{': ' + mine['model'] if mine else ''}", "Pi에서 /lh model"))
     return [f"{'정상' if ok else '확인'}  {name}" + ("" if ok else f" → {fix}") for ok, name, fix in checks]
 
 
@@ -61,7 +61,7 @@ def uninstall():
             lines.append(f"지웠어요: {link}")
     if settings.FOLDER.exists():
         shutil.rmtree(settings.FOLDER)
-        lines.append(f"지웠어요: {settings.FOLDER} (고른 모델과 채팅 기록)")
+        lines.append(f"지웠어요: {settings.FOLDER} (고른 모델)")
     return [*(lines or ["지울 것이 없어요."]), "",
             f"마지막으로 이 폴더를 지우면 끝이에요: {harness.HOME}",
             "만든 프로젝트와 Pi는 그대로 있어요. 프로젝트 안의 .harness 폴더는 계획과 기록이라 지워도 돼요."]
